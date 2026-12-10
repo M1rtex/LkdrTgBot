@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 
-namespace TelegramAdapter;
+namespace Adapter.Telegram;
 
 public sealed class TelegramOptions
 {

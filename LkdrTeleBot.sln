@@ -2,7 +2,9 @@
 Microsoft Visual Studio Solution File, Format Version 12.00
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Core", "Core\Core.csproj", "{28B543C9-7842-4CC8-A1E0-52D3412C5F05}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TelegramAdapter", "TelegramAdapter\TelegramAdapter.csproj", "{D38061BB-A3E3-40B0-B26B-5F83FFEA9050}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Adapter.Telegram", "Adapter.Telegram\Adapter.Telegram.csproj", "{D38061BB-A3E3-40B0-B26B-5F83FFEA9050}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Domain", "Domain\Domain.csproj", "{FF08D6A6-B3FC-4D16-87DD-6EA32E7BF7A0}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -18,6 +20,10 @@ Global
 		{D38061BB-A3E3-40B0-B26B-5F83FFEA9050}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{D38061BB-A3E3-40B0-B26B-5F83FFEA9050}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{D38061BB-A3E3-40B0-B26B-5F83FFEA9050}.Release|Any CPU.Build.0 = Release|Any CPU
+		{FF08D6A6-B3FC-4D16-87DD-6EA32E7BF7A0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{FF08D6A6-B3FC-4D16-87DD-6EA32E7BF7A0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{FF08D6A6-B3FC-4D16-87DD-6EA32E7BF7A0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{FF08D6A6-B3FC-4D16-87DD-6EA32E7BF7A0}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 	EndGlobalSection

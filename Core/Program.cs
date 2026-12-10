@@ -1,6 +1,6 @@
 ﻿using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using TelegramAdapter;
+using Adapter.Telegram;
 
 DotNetEnv.Env.TraversePath().Load();   // переменные из .env
 

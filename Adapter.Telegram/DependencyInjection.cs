@@ -1,8 +1,9 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Telegram.Bot;
 
-namespace TelegramAdapter;
+namespace Adapter.Telegram;
 
 public static class DependencyInjection
 {
@@ -13,7 +14,7 @@ public static class DependencyInjection
             .ValidateOnStart();
 
         services.AddSingleton<ITelegramBotClient>(sp =>
-            new TelegramBotClient(sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<TelegramOptions>>().Value.BotToken));
+            new TelegramBotClient(sp.GetRequiredService<IOptions<TelegramOptions>>().Value.BotToken));
         services.AddHostedService<UpdateReceiver>();
         return services;
     }
