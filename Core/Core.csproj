@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <OutputType>Exe</OutputType>
@@ -15,6 +15,7 @@
     <ItemGroup>
       <ProjectReference Include="..\Adapter.Telegram\Adapter.Telegram.csproj" />
       <ProjectReference Include="..\Adapter.Lkdr\Adapter.Lkdr.csproj" />
+      <ProjectReference Include="..\Application\Application.csproj" />
     </ItemGroup>
 
 </Project>
