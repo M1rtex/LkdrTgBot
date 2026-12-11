@@ -1,6 +1,6 @@
 ﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Core", "Core\Core.csproj", "{28B543C9-7842-4CC8-A1E0-52D3412C5F05}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Host", "Host\Host.csproj", "{28B543C9-7842-4CC8-A1E0-52D3412C5F05}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Adapter.Telegram", "Adapter.Telegram\Adapter.Telegram.csproj", "{D38061BB-A3E3-40B0-B26B-5F83FFEA9050}"
 EndProject

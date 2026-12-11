@@ -9,7 +9,7 @@ public interface IReceiptSource
 
 public sealed class GetRecentReceipts(IReceiptSource source)
 {
-    public const int MaxCount = 10;
+    public const int MaxCount = 30;
 
     public async Task<IReadOnlyList<ReceiptSummary>> ExecuteAsync(long userId, int count, CancellationToken ct)
     {

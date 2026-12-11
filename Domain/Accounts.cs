@@ -26,5 +26,3 @@ public record LkdrSession(
 {
     public override string ToString() => $"LkdrSession(DeviceId={DeviceId}, AccessToken=***, RefreshToken=***)";
 }
-
-public record SyncState(DateTimeOffset? LastSuccessAt, bool BackfillCompleted);
