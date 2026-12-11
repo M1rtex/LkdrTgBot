@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Adapter.Lkdr;
 using Adapter.Telegram;
 using Application;
@@ -33,6 +33,7 @@ builder.Services.AddSingleton<IReceiptSource>(_ => new LkdrReceiptSource(
         Timeout = TimeSpan.FromSeconds(30)
     }, tokens));
 builder.Services.AddSingleton<GetRecentReceipts>();
+builder.Services.AddSingleton<GetReceiptDetails>();
 builder.Services.AddTelegramAdapter(builder.Configuration);
 builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(10));
 

@@ -1,11 +1,13 @@
 using System.Globalization;
+using System.Text;
 using Application;
+using Domain;
 using Microsoft.Extensions.Logging;
 using Telegram.Bot;
 
 namespace Adapter.Telegram;
 
-internal sealed class ReceiptCommands(GetRecentReceipts getRecentReceipts, ILogger<ReceiptCommands> logger)
+internal sealed class ReceiptCommands(GetRecentReceipts getRecentReceipts, GetReceiptDetails getReceiptDetails, ILogger<ReceiptCommands> logger)
 {
     public static (string Command, string? Arguments) ParseCommand(string messageText, string? botUsername)
     {
@@ -42,7 +44,7 @@ internal sealed class ReceiptCommands(GetRecentReceipts getRecentReceipts, ILogg
                 var merchant = receipt.Merchant.Length > 200 ? receipt.Merchant[..200] + "…" : receipt.Merchant;
                 var date = receipt.PurchasedAt.ToString("dd.MM.yyyy HH:mm", culture);
                 var total = receipt.Total.Rubles.ToString("N2", culture);
-                return $"{index + 1}. {date} — {merchant} — {total} ₽";
+                return $"{index + 1}. {date} — {merchant} — {total} ₽  \n> /receipt {receipt.Key}\n";
             });
             await client.SendMessage(chatId, "Последние чеки ФНС\n\n" + string.Join('\n', lines), cancellationToken: ct);
         }
@@ -50,6 +52,74 @@ internal sealed class ReceiptCommands(GetRecentReceipts getRecentReceipts, ILogg
         {
             logger.LogWarning("Запрос чеков не выполнен. {Reason}", ex.Message);
             await client.SendMessage(chatId, "Не удалось получить чеки из ФНС.", cancellationToken: ct);
+        }
+    }
+    
+    public async Task ShowReceiptDetailsAsync(
+        ITelegramBotClient client,
+        long chatId,
+        long userId,
+        string key,
+        CancellationToken ct)
+    {
+        try
+        {
+            var details = await getReceiptDetails.ExecuteAsync(userId, key, ct);
+            var culture = CultureInfo.GetCultureInfo("ru-RU");
+
+            var merchant = string.IsNullOrWhiteSpace(details.Merchant)
+                ? "Магазин не указан"
+                : details.Merchant.Length > 200
+                    ? details.Merchant[..200] + "…"
+                    : details.Merchant;
+
+            var operation = details.Operation switch
+            {
+                ReceiptOperation.Sale => "Приход",
+                ReceiptOperation.Return => "Возврат прихода",
+                ReceiptOperation.Other => "Другая операция",
+                _ => null
+            };
+
+            var sb = new StringBuilder();
+            sb.AppendLine(merchant);
+            sb.AppendLine($"Дата: {details.PurchasedAt.ToString("dd.MM.yyyy HH:mm", culture)}");
+            if (operation is not null)
+                sb.AppendLine($"Операция: {operation}");
+
+            sb.AppendLine();
+            sb.AppendLine("Позиции:");
+
+            for (var i = 0; i < details.Items.Count; i++)
+            {
+                var item = details.Items[i];
+                var name = item.Name.Length > 150 ? item.Name[..150] + "…" : item.Name;
+                var qty = item.Quantity.ToString("0.###", culture);
+                var price = item.UnitPrice.Rubles.ToString("N2", culture);
+                var sum = item.LineTotal.Rubles.ToString("N2", culture);
+
+                var line = $"{i + 1}. {name}  {qty} × {price} = {sum} ₽";
+
+                // Защита от превышения лимита Telegram
+                if (sb.Length + line.Length + 60 > 4096)
+                {
+                    var remaining = details.Items.Count - i;
+                    sb.AppendLine($"… и ещё {remaining} поз.");
+                    break;
+                }
+
+                sb.AppendLine(line);
+            }
+
+            sb.AppendLine();
+            sb.Append($"Итого: {details.Total.Rubles.ToString("N2", culture)} ₽");
+
+            await client.SendMessage(chatId, sb.ToString(), cancellationToken: ct);
+        }
+        catch (ReceiptSourceException ex)
+        {
+            logger.LogWarning("Запрос деталей чека {Key} не выполнен. {Reason}", key, ex.Message);
+            await client.SendMessage(chatId, "Не удалось получить детали чека из ФНС.", cancellationToken: ct);
         }
     }
 }

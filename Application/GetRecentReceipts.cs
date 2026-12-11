@@ -5,6 +5,7 @@ namespace Application;
 public interface IReceiptSource
 {
     Task<IReadOnlyList<ReceiptSummary>> ReadRecentAsync(long userId, CancellationToken ct);
+    Task<ReceiptDetails> ReadDetailsAsync(long userId, string key, CancellationToken ct);
 }
 
 public sealed class GetRecentReceipts(IReceiptSource source)
@@ -18,6 +19,16 @@ public sealed class GetRecentReceipts(IReceiptSource source)
 
         var receipts = await source.ReadRecentAsync(userId, ct);
         return receipts.Take(count).ToArray();
+    }
+}
+
+public sealed class GetReceiptDetails(IReceiptSource source)
+{
+    public Task<ReceiptDetails> ExecuteAsync(long userId, string key, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+
+        return source.ReadDetailsAsync(userId, key.Trim(), ct);
     }
 }
 

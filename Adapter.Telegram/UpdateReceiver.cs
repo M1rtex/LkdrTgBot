@@ -35,24 +35,34 @@ internal sealed class UpdateReceiver(
         var userId = message.From.Id;
         var (command, arguments) = ReceiptCommands.ParseCommand(message.Text, botUsername);
 
-        if (command == "/start")
+        switch (command)
         {
-            await commands.StartAsync(client, chatId, userId, ct);
-            return;
+            case "/start":
+                await commands.StartAsync(client, chatId, userId, ct);
+                break;
+
+            case "/receipts":
+                var count = GetRecentReceipts.MaxCount;
+                if (arguments is not null &&
+                    (!int.TryParse(arguments, out count) || count is < 1 or > GetRecentReceipts.MaxCount))
+                {
+                    await client.SendMessage(chatId, "Укажите число от 1 до 10, например /receipts 3.", cancellationToken: ct);
+                    return;
+                }
+
+                await commands.ShowReceiptsAsync(client, chatId, userId, count, ct);
+                break;
+
+            case "/receipt":
+                if (string.IsNullOrWhiteSpace(arguments))
+                {
+                    await client.SendMessage(chatId, "Укажите ключ чека, например /receipt <key>.", cancellationToken: ct);
+                    return;
+                }
+
+                await commands.ShowReceiptDetailsAsync(client, chatId, userId, arguments.Trim(), ct);
+                break;
         }
-
-        if (command != "/receipts")
-            return;
-
-        var count = GetRecentReceipts.MaxCount;
-        if (arguments is not null &&
-            (!int.TryParse(arguments, out count) || count is < 1 or > GetRecentReceipts.MaxCount))
-        {
-            await client.SendMessage(chatId, "Укажите число от 1 до 10, например /receipts 3.", cancellationToken: ct);
-            return;
-        }
-
-        await commands.ShowReceiptsAsync(client, chatId, userId, count, ct);
     }
 
     private Task HandlePollingErrorAsync(ITelegramBotClient client, Exception error, CancellationToken ct)
