@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <OutputType>Exe</OutputType>
@@ -8,12 +8,13 @@
     </PropertyGroup>
 
     <ItemGroup>
-      <PackageReference Include="DotNetEnv" Version="3.2.0" />
+      <PackageReference Include="DotNetEnv" Version="3.1.1" />
       <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
     </ItemGroup>
 
     <ItemGroup>
       <ProjectReference Include="..\Adapter.Telegram\Adapter.Telegram.csproj" />
+      <ProjectReference Include="..\Adapter.Lkdr\Adapter.Lkdr.csproj" />
     </ItemGroup>
 
 </Project>
