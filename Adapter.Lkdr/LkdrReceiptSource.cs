@@ -1,61 +1,94 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
-using Core;
-using Core.Interfaces;
-using Core.Models;
-using Core.Services;
+using System.Text.Json.Serialization;
+using Application.Interfaces;
+using Application.Models;
 
 namespace Adapter.Lkdr;
 
 public sealed class LkdrReceiptSource(HttpClient http, IReadOnlyDictionary<long, string> tokens)
     : IReceiptSource, IDisposable
 {
-    public async Task<IReadOnlyList<ReceiptSummary>> ReadRecentAsync(long userId, CancellationToken ct)
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
-        var request = new
+        NumberHandling = JsonNumberHandling.AllowReadingFromString
+    };
+
+    private sealed class StringOrNumberConverter : JsonConverter<string>
+    {
+        public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.TokenType switch
+            {
+                JsonTokenType.String => reader.GetString(),
+                JsonTokenType.Number => reader.GetDecimal().ToString(CultureInfo.InvariantCulture),
+                JsonTokenType.Null => null,
+                _ => throw new JsonException("Expected string or number.")
+            };
+
+        public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) => writer.WriteStringValue(value);
+    }
+
+    private readonly SemaphoreSlim requestGate = new(1, 1);
+    private long nextRequestAt = Environment.TickCount64;
+
+    public async Task<ReceiptPage> ReadPageAsync(long userId, int offset, CancellationToken ct)
+    {
+        var response = await PostAsync<ReceiptListDto>(userId, "v1/receipt", new
         {
-            Limit = ReceiptService.MaxCount,
-            Offset = 0,
+            Limit = 10,
+            Offset = offset,
             DateFrom = (string?)null,
             DateTo = (string?)null,
             OrderBy = "CREATED_DATE:DESC",
             Inn = (string?)null,
             KktOwner = (string?)null
-        };
+        }, ct);
 
-        var response = await PostAsync<ReceiptListDto>(userId, LkdrEndpoints.Receipts, request, ct);
-        if (response.Receipts is null)
+        if (response.Receipts is null || response.Receipts.Any(row => string.IsNullOrWhiteSpace(row.Key)))
             throw new ReceiptSourceException(SourceFailure.InvalidResponse);
 
-        var receipts = new List<ReceiptSummary>();
-        foreach (var row in response.Receipts)
+        try
         {
-            if (row is null || string.IsNullOrWhiteSpace(row.Key))
-                throw new ReceiptSourceException(SourceFailure.InvalidResponse);
-
-            receipts.Add(new ReceiptSummary(row.Key, ParseDate(row.CreatedDate),
-                MerchantName(row.KktOwner), new Money(row.TotalSum)));
+            return new ReceiptPage(response.Receipts.Select(row =>
+            {
+                var fiscalId = TryParseFiscalId(row.FiscalDriveNumber, row.FiscalDocumentNumber);
+                if (row.TotalSum is null)
+                    throw new FormatException("LKDR totalSum is missing.");
+                return new ReceiptSummary(row.Key!, ParseDate(row.CreatedDate), CleanMerchant(row.KktOwner),
+                    new Money(row.TotalSum.Value))
+                { FiscalId = fiscalId };
+            }).ToArray(), response.HasMore, response.TotalCount);
         }
-        return receipts;
+        catch (FormatException)
+        {
+            throw new ReceiptSourceException(SourceFailure.InvalidResponse);
+        }
+        catch (ArgumentException)
+        {
+            throw new ReceiptSourceException(SourceFailure.InvalidResponse);
+        }
     }
 
     public async Task<ReceiptDetails> ReadDetailsAsync(long userId, string key, CancellationToken ct)
     {
-        var response = await PostAsync<FiscalDataDto>(userId, LkdrEndpoints.Details, new { Key = key }, ct);
-        if (response.Items is null)
+        var response = await PostAsync<FiscalDataDto>(userId, "v1/receipt/fiscal_data", new { Key = key }, ct);
+        if (response.Items is null || response.Items.Any(item => string.IsNullOrWhiteSpace(item.Name)))
             throw new ReceiptSourceException(SourceFailure.InvalidResponse);
 
-        var items = new List<ReceiptItem>();
-        foreach (var item in response.Items)
+        FiscalId fiscalId;
+        try
         {
-            if (item is null || string.IsNullOrWhiteSpace(item.Name))
-                throw new ReceiptSourceException(SourceFailure.InvalidResponse);
-
-            items.Add(new ReceiptItem(item.Name.Trim(), item.Quantity,
-                new Money(item.Price), new Money(item.Sum), item.PaymentType));
+            fiscalId = ParseFiscalId(response.FiscalDriveNumber, response.FiscalDocumentNumber);
+        }
+        catch (FormatException)
+        {
+            throw new ReceiptSourceException(SourceFailure.InvalidResponse);
+        }
+        catch (ArgumentException)
+        {
+            throw new ReceiptSourceException(SourceFailure.InvalidResponse);
         }
 
         var operation = response.OperationType switch
@@ -65,55 +98,66 @@ public sealed class LkdrReceiptSource(HttpClient http, IReadOnlyDictionary<long,
             null => ReceiptOperation.Unknown,
             _ => ReceiptOperation.Other
         };
-
         var merchant = string.IsNullOrWhiteSpace(response.RetailPlace) ? response.User : response.RetailPlace;
-        return new ReceiptDetails(ParseDate(response.DateTime), MerchantName(merchant),
-            new Money(response.TotalSum), operation, items)
+        return new ReceiptDetails(ParseDate(response.DateTime), merchant?.Trim() ?? "", new Money(response.TotalSum),
+            operation, response.Items.Select(item => new ReceiptItem(
+                item.Name.Trim(), item.Quantity, new Money(item.Price), new Money(item.Sum), item.PaymentType)).ToArray())
         {
-            FiscalId = ReadFiscalId(response)
+            FiscalId = fiscalId,
+            Payment = new PaymentDetalization(new Money(response.EcashTotalSum), new Money(response.CashTotalSum), new Money(response.PrepaidSum))
         };
     }
 
-    private static FiscalId? ReadFiscalId(FiscalDataDto receipt)
+    private static FiscalId? TryParseFiscalId(string? driveNumber, long? documentNumber)
     {
-        if (string.IsNullOrWhiteSpace(receipt.FiscalDriveNumber) || receipt.FiscalDocumentNumber is null)
+        if (string.IsNullOrWhiteSpace(driveNumber) || documentNumber is null)
             return null;
-        if (receipt.FiscalDocumentNumber <= 0)
-            throw new ReceiptSourceException(SourceFailure.InvalidResponse);
-
-        return new FiscalId(receipt.FiscalDriveNumber, receipt.FiscalDocumentNumber.Value);
+        return new FiscalId(driveNumber, documentNumber.Value);
     }
 
-    private static DateTime ParseDate(string? value)
-    {
-        if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date))
-            throw new ReceiptSourceException(SourceFailure.InvalidResponse);
-
-        return date.DateTime;
-    }
-
-    private static string MerchantName(string? name) =>
-        string.IsNullOrWhiteSpace(name) ? "Магазин не указан" : name.Trim();
+    private static FiscalId ParseFiscalId(string? driveNumber, long? documentNumber) =>
+        TryParseFiscalId(driveNumber, documentNumber)
+        ?? throw new FormatException("LKDR fiscalId is missing.");
 
     private async Task<T> PostAsync<T>(long userId, string path, object payload, CancellationToken ct)
     {
         if (!tokens.TryGetValue(userId, out var token) || string.IsNullOrWhiteSpace(token))
-            throw new ReceiptSourceException(SourceFailure.MissingToken);
+            throw new ReceiptSourceException(SourceFailure.NotConnected);
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, path);
-        request.Content = JsonContent.Create(payload);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-
+        await requestGate.WaitAsync(ct);
         try
         {
+            var delay = nextRequestAt - Environment.TickCount64;
+            if (delay > 0)
+                await Task.Delay(TimeSpan.FromMilliseconds(delay), ct);
+
+            nextRequestAt = Environment.TickCount64 + 1000;
+            using var request = new HttpRequestMessage(HttpMethod.Post, path);
+            request.Content = JsonContent.Create(payload, options: Json);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             using var response = await http.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode)
-                throw new ReceiptSourceException(GetFailure(response.StatusCode));
+            {
+                throw new ReceiptSourceException(response.StatusCode switch
+                {
+                    HttpStatusCode.Unauthorized => SourceFailure.SessionExpired,
+                    HttpStatusCode.Forbidden => SourceFailure.Forbidden,
+                    HttpStatusCode.UnprocessableEntity => await ReadValidationFailureAsync(response, ct),
+                    HttpStatusCode.TooManyRequests => SourceFailure.RateLimited,
+                    HttpStatusCode.RequestTimeout => SourceFailure.Unavailable,
+                    >= HttpStatusCode.InternalServerError => SourceFailure.Unavailable,
+                    _ => SourceFailure.InvalidResponse
+                });
+            }
 
-            var body = await response.Content.ReadFromJsonAsync<T>(ct);
-            return body ?? throw new ReceiptSourceException(SourceFailure.InvalidResponse);
+            return await response.Content.ReadFromJsonAsync<T>(Json, ct)
+                ?? throw new ReceiptSourceException(SourceFailure.InvalidResponse);
         }
         catch (JsonException)
+        {
+            throw new ReceiptSourceException(SourceFailure.InvalidResponse);
+        }
+        catch (NotSupportedException)
         {
             throw new ReceiptSourceException(SourceFailure.InvalidResponse);
         }
@@ -123,18 +167,106 @@ public sealed class LkdrReceiptSource(HttpClient http, IReadOnlyDictionary<long,
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new ReceiptSourceException(SourceFailure.Timeout);
+            throw new ReceiptSourceException(SourceFailure.Unavailable);
+        }
+        finally
+        {
+            requestGate.Release();
         }
     }
 
-    private static SourceFailure GetFailure(HttpStatusCode status) => status switch
+    private static async Task<SourceFailure> ReadValidationFailureAsync(
+        HttpResponseMessage response, CancellationToken ct)
     {
-        HttpStatusCode.Unauthorized => SourceFailure.Unauthorized,
-        HttpStatusCode.Forbidden => SourceFailure.Forbidden,
-        HttpStatusCode.TooManyRequests => SourceFailure.RateLimited,
-        HttpStatusCode.RequestTimeout => SourceFailure.Timeout,
-        _ => SourceFailure.Unavailable
-    };
+        var error = await response.Content.ReadFromJsonAsync<ErrorDto>(Json, ct);
+        return error?.Code switch
+        {
+            "authentication.failed.expired.token" => SourceFailure.SessionExpired,
+            "authentication.failed" => SourceFailure.Forbidden,
+            _ => SourceFailure.InvalidResponse
+        };
+    }
 
-    public void Dispose() => http.Dispose();
+    // Keep the purchase's calendar date, including when LKDR includes an explicit offset.
+    private static DateTime ParseDate(string? value) =>
+        DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed)
+            ? parsed.DateTime
+            : throw new ReceiptSourceException(SourceFailure.InvalidResponse);
+
+    private static string CleanMerchant(string? name) =>
+        string.IsNullOrWhiteSpace(name) ? "Магазин не указан" : name.Trim();
+
+    public void Dispose()
+    {
+        http.Dispose();
+        requestGate.Dispose();
+    }
+
+    private class ReceiptListDto(bool hasMore, ReceiptDto[] receipts, int? totalCount)
+    {
+        public required ReceiptDto[] Receipts { get; init; } = receipts;
+        public required bool HasMore { get; init; } = hasMore;
+        public int? TotalCount { get; } = totalCount;
+    }
+
+    private class ErrorDto
+    {
+        public string? Code { get; init; }
+    }
+
+    private class ReceiptDto(
+        string? key,
+        string? createdDate,
+        string? fiscalDriveNumber,
+        long? fiscalDocumentNumber,
+        string? kktOwner,
+        decimal? totalSum)
+    {
+        public string? Key { get; } = key;
+        public string? CreatedDate { get; } = createdDate;
+
+        [JsonConverter(typeof(StringOrNumberConverter))]
+        public string? FiscalDriveNumber { get; } = fiscalDriveNumber;
+        public long? FiscalDocumentNumber { get; } = fiscalDocumentNumber;
+        public string? KktOwner { get; } = kktOwner;
+        public decimal? TotalSum { get; } = totalSum;
+    }
+
+    private class FiscalDataDto(
+        string dateTime,
+        string? fiscalDriveNumber,
+        long? fiscalDocumentNumber,
+        string? user,
+        string? retailPlace,
+        decimal totalSum,
+        decimal ecashTotalSum,
+        decimal cashTotalSum,
+        decimal prepaidSum,
+        int? operationType,
+        ItemDto[] items)
+    {
+        public required string DateTime { get; init; } = dateTime;
+
+        [JsonConverter(typeof(StringOrNumberConverter))]
+        public string? FiscalDriveNumber { get; } = fiscalDriveNumber;
+
+        public long? FiscalDocumentNumber { get; } = fiscalDocumentNumber;
+        public string? User { get; } = user;
+        public string? RetailPlace { get; } = retailPlace;
+        public required decimal TotalSum { get; init; } = totalSum;
+        public decimal EcashTotalSum { get; } = ecashTotalSum;
+        public decimal CashTotalSum { get; } = cashTotalSum;
+        public decimal PrepaidSum { get; } = prepaidSum;
+        public int? OperationType { get; } = operationType;
+        public required ItemDto[] Items { get; init; } = items;
+    }
+
+    private class ItemDto(string name, decimal quantity, decimal price, decimal sum, int? paymentType)
+    {
+        public required string Name { get; init; } = name;
+        public required decimal Quantity { get; init; } = quantity;
+        public required decimal Price { get; init; } = price;
+        public required decimal Sum { get; init; } = sum;
+        public int? PaymentType { get; } = paymentType;
+    }
 }

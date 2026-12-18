@@ -1,4 +1,7 @@
-using Core;
+using System.Collections.Concurrent;
+using Adapter.Telegram;
+using Application.Models;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Telegram.Bot;
@@ -6,44 +9,104 @@ using Telegram.Bot.Polling;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 
-namespace Adapter.Telegram;
+namespace Adapters.Telegram;
 
 internal sealed class UpdateReceiver(
     ITelegramBotClient bot,
-    ReceiptCommands commands,
+    IServiceScopeFactory scopes,
     ILogger<UpdateReceiver> logger) : BackgroundService
 {
-    private string? botUsername;
+    private readonly ConcurrentDictionary<long, Lazy<Task>> syncs = new();
+    private string? botName;
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         var me = await bot.GetMe(ct);
-        botUsername = me.Username;
-        logger.LogInformation("Bot @{Username} started", botUsername);
+        botName = me.Username;
+        logger.LogInformation("Bot @{Username} started", botName);
 
-        var options = new ReceiverOptions { AllowedUpdates = [UpdateType.Message] };
-        await bot.ReceiveAsync(HandleUpdateAsync, HandlePollingErrorAsync, options, ct);
+        var options = new ReceiverOptions
+        {
+            AllowedUpdates = [UpdateType.Message, UpdateType.CallbackQuery]
+        };
+
+        try
+        {
+            await bot.ReceiveAsync(HandleUpdateAsync, HandlePollingErrorAsync, options, ct);
+        }
+        finally
+        {
+            await Task.WhenAll(syncs.Values.Select(job => job.Value));
+        }
     }
 
     private async Task HandleUpdateAsync(ITelegramBotClient client, Update update, CancellationToken ct)
     {
-        var message = update.Message;
-        if (message?.Chat.Type != ChatType.Private || message.From is null || message.Text is null)
-            return;
-
-        string? reply;
         try
         {
-            reply = await commands.HandleAsync(message.From.Id, message.Text, botUsername, ct);
+            if (update.Message is { Chat.Type: ChatType.Private, From: { } sender, Text: { } text } message)
+            {
+                var (command, arguments) = ReceiptService.ParseCommand(text, botName);
+                if (command == "/sync")
+                {
+                    var job = new Lazy<Task>(() => RunSyncAsync(client, message.Chat.Id, sender.Id, ct));
+                    if (syncs.TryAdd(sender.Id, job))
+                        _ = job.Value;
+                    else
+                        await client.SendMessage(message.Chat.Id, "Ваши чеки уже загружаются.", cancellationToken: ct);
+                    return;
+                }
+
+                await using var scope = scopes.CreateAsyncScope();
+                var commands = scope.ServiceProvider.GetRequiredService<ReceiptService>();
+                await commands.HandleAsync(client, message, sender.Id, command, arguments, ct);
+            }
+            else if (update.CallbackQuery is { Message.Chat.Type: ChatType.Private, Data: { } data } callback)
+            {
+                await client.AnswerCallbackQuery(callback.Id, cancellationToken: ct);
+                await using var scope = scopes.CreateAsyncScope();
+                var commands = scope.ServiceProvider.GetRequiredService<ReceiptService>();
+                await commands.HandleCallbackAsync(client, callback.Message.Chat.Id, callback.From.Id, data, ct);
+            }
         }
         catch (ReceiptSourceException ex)
         {
-            logger.LogWarning("Не удалось получить чеки. Причина: {Reason}", ex.Reason);
-            reply = ErrorMessage(ex.Reason);
+            logger.LogWarning("Не удалось получить чеки. Причина: {Reason}", ex.Failure);
+            var chatId = update.Message?.Chat.Id ?? update.CallbackQuery?.Message?.Chat.Id;
+            if (chatId.HasValue)
+                await SendReplyAsync(client, chatId.Value, ErrorMessage(ex.Failure), ct);
         }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Ошибка при обработке обновления Telegram ({ErrorType})", ex.GetType().Name);
+        }
+    }
 
-        if (reply is not null)
-            await SendReplyAsync(client, message.Chat.Id, reply, ct);
+    private async Task RunSyncAsync(ITelegramBotClient client, long chatId, long userId, CancellationToken ct)
+    {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var commands = scope.ServiceProvider.GetRequiredService<ReceiptService>();
+            await commands.SyncAsync(client, chatId, userId, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (ReceiptSourceException ex)
+        {
+            logger.LogWarning("Синхронизация не удалась. Причина: {Reason}", ex.Failure);
+            await TrySendMessageAsync(client, chatId, ErrorMessage(ex.Failure), ct);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError("Receipt sync failed ({ErrorType})", ex.GetType().Name);
+            await TrySendMessageAsync(client, chatId, "Не удалось закончить загрузку. Повторите /sync позже.", ct);
+        }
+        finally
+        {
+            syncs.TryRemove(userId, out _);
+        }
     }
 
     private static string ErrorMessage(SourceFailure reason) => reason switch
@@ -56,6 +119,18 @@ internal sealed class UpdateReceiver(
         SourceFailure.InvalidResponse => "Не удалось прочитать ответ ФНС.",
         _ => "ФНС временно недоступна. Попробуйте позже."
     };
+
+    private async Task TrySendMessageAsync(ITelegramBotClient client, long chatId, string text, CancellationToken ct)
+    {
+        try
+        {
+            await SendReplyAsync(client, chatId, text, ct);
+        }
+        catch (Exception sendError)
+        {
+            logger.LogWarning("Could not send sync status ({ErrorType})", sendError.GetType().Name);
+        }
+    }
 
     private static async Task SendReplyAsync(ITelegramBotClient client, long chatId, string text, CancellationToken ct)
     {
@@ -76,7 +151,7 @@ internal sealed class UpdateReceiver(
 
     private Task HandlePollingErrorAsync(ITelegramBotClient client, Exception error, CancellationToken ct)
     {
-        logger.LogError(error, "Ошибка при обработке обновлений Telegram");
+        logger.LogError(error, "Telegram polling failed ({ErrorType})", error.GetType().Name);
         return Task.CompletedTask;
     }
 }
