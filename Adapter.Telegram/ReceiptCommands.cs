@@ -1,125 +1,112 @@
 using System.Globalization;
 using System.Text;
-using Application;
-using Domain;
-using Microsoft.Extensions.Logging;
-using Telegram.Bot;
+using Core.Models;
+using Core.Services;
 
 namespace Adapter.Telegram;
 
-internal sealed class ReceiptCommands(GetRecentReceipts getRecentReceipts, GetReceiptDetails getReceiptDetails, ILogger<ReceiptCommands> logger)
+internal sealed class ReceiptCommands(ReceiptService receipts)
 {
-    public static (string Command, string? Arguments) ParseCommand(string messageText, string? botUsername)
+    private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
+    private const int MaxCount = ReceiptService.MaxCount;
+
+    public async Task<string?> HandleAsync(long userId, string text, string? botUsername, CancellationToken ct)
     {
-        var parts = messageText.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
+        var parts = text.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0)
-            return ("", null);
+            return null;
 
         var command = parts[0].Split('@', 2);
         if (command.Length == 2 && !command[1].Equals(botUsername, StringComparison.OrdinalIgnoreCase))
-            return ("", null);
+            return null;
 
-        return (command[0], parts.Length == 2 ? parts[1] : null);
-    }
-
-    public Task StartAsync(ITelegramBotClient client, long chatId, long userId, CancellationToken ct) =>
-        client.SendMessage(chatId,
-            $"Отправьте /receipts, чтобы увидеть последние 10 чеков, или /receipts 3, чтобы увидеть три.\nВаш Telegram ID: {userId}",
-            cancellationToken: ct);
-
-    public async Task ShowReceiptsAsync(ITelegramBotClient client, long chatId, long userId, int count, CancellationToken ct)
-    {
-        try
+        var argument = parts.Length == 2 ? parts[1].Trim() : "";
+        switch (command[0])
         {
-            var receipts = await getRecentReceipts.ExecuteAsync(userId, count, ct);
-            if (receipts.Count == 0)
-            {
-                await client.SendMessage(chatId, "В ФНС пока нет чеков.", cancellationToken: ct);
-                return;
-            }
-
-            var culture = CultureInfo.GetCultureInfo("ru-RU");
-            var lines = receipts.Select((receipt, index) =>
-            {
-                var merchant = receipt.Merchant.Length > 200 ? receipt.Merchant[..200] + "…" : receipt.Merchant;
-                var date = receipt.PurchasedAt.ToString("dd.MM.yyyy HH:mm", culture);
-                var total = receipt.Total.Rubles.ToString("N2", culture);
-                return $"{index + 1}. {date} — {merchant} — {total} ₽  \n> /receipt {receipt.Key}\n";
-            });
-            await client.SendMessage(chatId, "Последние чеки ФНС\n\n" + string.Join('\n', lines), cancellationToken: ct);
-        }
-        catch (ReceiptSourceException ex)
-        {
-            logger.LogWarning("Запрос чеков не выполнен. {Reason}", ex.Message);
-            await client.SendMessage(chatId, "Не удалось получить чеки из ФНС.", cancellationToken: ct);
+            case "/start":
+                return $"/receipts — последние {MaxCount} чеков\n" +
+                       "/receipts 3 — последние 3 чека\n" +
+                       "/receipt 1 — первый чек с товарами\n" +
+                       $"/receipt <ключ> — чек по ключу\n\nВаш Telegram ID: {userId}";
+            case "/receipts":
+                return await ShowListAsync(userId, argument, ct);
+            case "/receipt":
+                return await ShowReceiptAsync(userId, argument, ct);
+            default:
+                return null;
         }
     }
-    
-    public async Task ShowReceiptDetailsAsync(
-        ITelegramBotClient client,
-        long chatId,
-        long userId,
-        string key,
-        CancellationToken ct)
+
+    private async Task<string> ShowListAsync(long userId, string argument, CancellationToken ct)
     {
-        try
+        var count = MaxCount;
+        if (argument.Length > 0 && (!int.TryParse(argument, out count) || count < 1 || count > MaxCount))
+            return $"Укажите число от 1 до {MaxCount}, например /receipts 3.";
+
+        var list = await receipts.GetRecentAsync(userId, count, ct);
+        if (list.Count == 0)
+            return "В ФНС пока нет чеков.";
+
+        var text = new StringBuilder("Последние чеки ФНС\n");
+        for (var i = 0; i < list.Count; i++)
         {
-            var details = await getReceiptDetails.ExecuteAsync(userId, key, ct);
-            var culture = CultureInfo.GetCultureInfo("ru-RU");
-
-            var merchant = string.IsNullOrWhiteSpace(details.Merchant)
-                ? "Магазин не указан"
-                : details.Merchant.Length > 200
-                    ? details.Merchant[..200] + "…"
-                    : details.Merchant;
-
-            var operation = details.Operation switch
-            {
-                ReceiptOperation.Sale => "Приход",
-                ReceiptOperation.Return => "Возврат прихода",
-                ReceiptOperation.Other => "Другая операция",
-                _ => null
-            };
-
-            var sb = new StringBuilder();
-            sb.AppendLine(merchant);
-            sb.AppendLine($"Дата: {details.PurchasedAt.ToString("dd.MM.yyyy HH:mm", culture)}");
-            if (operation is not null)
-                sb.AppendLine($"Операция: {operation}");
-
-            sb.AppendLine();
-            sb.AppendLine("Позиции:");
-
-            for (var i = 0; i < details.Items.Count; i++)
-            {
-                var item = details.Items[i];
-                var name = item.Name.Length > 150 ? item.Name[..150] + "…" : item.Name;
-                var qty = item.Quantity.ToString("0.###", culture);
-                var price = item.UnitPrice.Rubles.ToString("N2", culture);
-                var sum = item.LineTotal.Rubles.ToString("N2", culture);
-
-                var line = $"{i + 1}. {name}  {qty} × {price} = {sum} ₽";
-
-                // Защита от превышения лимита Telegram
-                if (sb.Length + line.Length + 60 > 4096)
-                {
-                    var remaining = details.Items.Count - i;
-                    sb.AppendLine($"… и ещё {remaining} поз.");
-                    break;
-                }
-
-                sb.AppendLine(line);
-            }
-
-            sb.AppendLine();
-            sb.Append($"Итого: {details.Total.Rubles.ToString("N2", culture)} ₽");
-
-            await client.SendMessage(chatId, sb.ToString(), cancellationToken: ct);
+            var receipt = list[i];
+            var total = receipt.Total.Rubles.ToString("N2", Russian);
+            text.AppendLine();
+            text.AppendLine($"{i + 1}. {receipt.PurchasedAt:dd.MM.yyyy HH:mm} — {receipt.Merchant} — {total} ₽");
+            text.AppendLine($"/receipt key:{receipt.Key}");
         }
-        catch (ReceiptSourceException ex)
+        return text.ToString();
+    }
+
+    private async Task<string> ShowReceiptAsync(long userId, string argument, CancellationToken ct)
+    {
+        if (argument.Length == 0)
+            argument = "1";
+
+        if (int.TryParse(argument, out var number))
         {
-            logger.LogWarning("Запрос деталей чека {Key} не выполнен. {Reason}", key, ex.Message);
-            await client.SendMessage(chatId, "Не удалось получить детали чека из ФНС.", cancellationToken: ct);
+            if (number < 1 || number > MaxCount)
+                return $"Укажите номер чека от 1 до {MaxCount}.";
+
+            var receipt = await receipts.GetByNumberAsync(userId, number, ct);
+            if (receipt is null)
+                return "Чека с таким номером нет в списке.";
+
+            return $"Чек №{number}\n" + FormatReceipt(receipt);
         }
+
+        // Префикс позволяет отличить числовой ключ ФНС от номера в списке.
+        var key = argument.StartsWith("key:", StringComparison.Ordinal) ? argument[4..].Trim() : argument;
+        if (key.Length == 0)
+            return "Укажите ключ чека.";
+
+        var details = await receipts.GetByKeyAsync(userId, key, ct);
+        return FormatReceipt(details);
+    }
+
+    private static string FormatReceipt(ReceiptDetails receipt)
+    {
+        var text = new StringBuilder();
+        text.AppendLine(receipt.Merchant);
+        text.AppendLine($"Дата: {receipt.PurchasedAt:dd.MM.yyyy HH:mm}");
+        if (receipt.Operation == ReceiptOperation.Sale)
+            text.AppendLine("Операция: Приход");
+        if (receipt.Operation == ReceiptOperation.Return)
+            text.AppendLine("Операция: Возврат прихода");
+        if (receipt.Operation == ReceiptOperation.Other)
+            text.AppendLine("Операция: Другая операция");
+
+        text.AppendLine();
+        foreach (var item in receipt.Items)
+        {
+            var quantity = item.Quantity.ToString(Russian);
+            var price = item.UnitPrice.Rubles.ToString("N2", Russian);
+            var sum = item.LineTotal.Rubles.ToString("N2", Russian);
+            text.AppendLine($"{item.Name} — {quantity} × {price} ₽ = {sum} ₽");
+        }
+
+        text.Append("Итого: " + receipt.Total.Rubles.ToString("N2", Russian) + " ₽");
+        return text.ToString();
     }
 }

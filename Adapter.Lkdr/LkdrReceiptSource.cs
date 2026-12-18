@@ -1,21 +1,23 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text.Json;
-using Application;
-using Domain;
+using Core;
+using Core.Interfaces;
+using Core.Models;
+using Core.Services;
 
 namespace Adapter.Lkdr;
 
 public sealed class LkdrReceiptSource(HttpClient http, IReadOnlyDictionary<long, string> tokens)
     : IReceiptSource, IDisposable
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-
     public async Task<IReadOnlyList<ReceiptSummary>> ReadRecentAsync(long userId, CancellationToken ct)
     {
-        var payload = new
+        var request = new
         {
-            Limit = GetRecentReceipts.MaxCount,
+            Limit = ReceiptService.MaxCount,
             Offset = 0,
             DateFrom = (string?)null,
             DateTo = (string?)null,
@@ -24,30 +26,36 @@ public sealed class LkdrReceiptSource(HttpClient http, IReadOnlyDictionary<long,
             KktOwner = (string?)null
         };
 
-        var body = await PostAsync<ReceiptListDto>(userId, "v1/receipt", payload, ct);
-        return body.Receipts is null
-            ? throw new ReceiptSourceException("Некорректный ответ ФНС.")
-            : body.Receipts.Select(MapReceipt).ToArray();
+        var response = await PostAsync<ReceiptListDto>(userId, LkdrEndpoints.Receipts, request, ct);
+        if (response.Receipts is null)
+            throw new ReceiptSourceException(SourceFailure.InvalidResponse);
+
+        var receipts = new List<ReceiptSummary>();
+        foreach (var row in response.Receipts)
+        {
+            if (row is null || string.IsNullOrWhiteSpace(row.Key))
+                throw new ReceiptSourceException(SourceFailure.InvalidResponse);
+
+            receipts.Add(new ReceiptSummary(row.Key, ParseDate(row.CreatedDate),
+                MerchantName(row.KktOwner), new Money(row.TotalSum)));
+        }
+        return receipts;
     }
-    
+
     public async Task<ReceiptDetails> ReadDetailsAsync(long userId, string key, CancellationToken ct)
     {
-        var response = await PostAsync<FiscalDataDto>(userId, "v1/receipt/fiscal_data", new { Key = key }, ct);
-        if (response.Items is null || response.Items.Any(item => string.IsNullOrWhiteSpace(item.Name)))
-            throw new ReceiptSourceException("Invalid Response");
+        var response = await PostAsync<FiscalDataDto>(userId, LkdrEndpoints.Details, new { Key = key }, ct);
+        if (response.Items is null)
+            throw new ReceiptSourceException(SourceFailure.InvalidResponse);
 
-        FiscalId fiscalId;
-        try
+        var items = new List<ReceiptItem>();
+        foreach (var item in response.Items)
         {
-            fiscalId = ParseFiscalId(response.FiscalDriveNumber, response.FiscalDocumentNumber);
-        }
-        catch (FormatException)
-        {
-            throw new ReceiptSourceException("Invalid Response");
-        }
-        catch (ArgumentException)
-        {
-            throw new ReceiptSourceException("Invalid Response");
+            if (item is null || string.IsNullOrWhiteSpace(item.Name))
+                throw new ReceiptSourceException(SourceFailure.InvalidResponse);
+
+            items.Add(new ReceiptItem(item.Name.Trim(), item.Quantity,
+                new Money(item.Price), new Money(item.Sum), item.PaymentType));
         }
 
         var operation = response.OperationType switch
@@ -57,113 +65,76 @@ public sealed class LkdrReceiptSource(HttpClient http, IReadOnlyDictionary<long,
             null => ReceiptOperation.Unknown,
             _ => ReceiptOperation.Other
         };
+
         var merchant = string.IsNullOrWhiteSpace(response.RetailPlace) ? response.User : response.RetailPlace;
-        return new ReceiptDetails(ParseDate(response.DateTime), merchant?.Trim() ?? "", new Money(response.TotalSum),
-            operation, response.Items.Select(item => new ReceiptItem(
-                item.Name.Trim(), item.Quantity, new Money(item.Price), new Money(item.Sum), item.PaymentType)).ToArray())
+        return new ReceiptDetails(ParseDate(response.DateTime), MerchantName(merchant),
+            new Money(response.TotalSum), operation, items)
         {
-            FiscalId = fiscalId
+            FiscalId = ReadFiscalId(response)
         };
     }
 
-    private static FiscalId? TryParseFiscalId(string? driveNumber, long? documentNumber)
+    private static FiscalId? ReadFiscalId(FiscalDataDto receipt)
     {
-        if (string.IsNullOrWhiteSpace(driveNumber) || documentNumber is null)
+        if (string.IsNullOrWhiteSpace(receipt.FiscalDriveNumber) || receipt.FiscalDocumentNumber is null)
             return null;
-        return new FiscalId(driveNumber, documentNumber.Value);
+        if (receipt.FiscalDocumentNumber <= 0)
+            throw new ReceiptSourceException(SourceFailure.InvalidResponse);
+
+        return new FiscalId(receipt.FiscalDriveNumber, receipt.FiscalDocumentNumber.Value);
     }
 
-    private static FiscalId ParseFiscalId(string? driveNumber, long? documentNumber) =>
-        TryParseFiscalId(driveNumber, documentNumber)
-        ?? throw new FormatException("fiscal id is missing.");
-    
-    private static DateTime ParseDate(string? value) =>
-        DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed)
-            ? parsed.DateTime
-            : throw new ReceiptSourceException("Invalid Response");
-
-    private static ReceiptSummary MapReceipt(ReceiptDto? row)
+    private static DateTime ParseDate(string? value)
     {
-        if (row is null || string.IsNullOrWhiteSpace(row.Key) ||
-            !DateTimeOffset.TryParse(row.CreatedDate, CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal, out var date))
-            throw new ReceiptSourceException("Некорректный ответ ФНС.");
+        if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date))
+            throw new ReceiptSourceException(SourceFailure.InvalidResponse);
 
-        var merchant = string.IsNullOrWhiteSpace(row.KktOwner) ? "Магазин не указан" : row.KktOwner.Trim();
-        return new ReceiptSummary(row.Key, date.DateTime, merchant, new Money(row.TotalSum));
+        return date.DateTime;
     }
-    
+
+    private static string MerchantName(string? name) =>
+        string.IsNullOrWhiteSpace(name) ? "Магазин не указан" : name.Trim();
+
     private async Task<T> PostAsync<T>(long userId, string path, object payload, CancellationToken ct)
     {
         if (!tokens.TryGetValue(userId, out var token) || string.IsNullOrWhiteSpace(token))
-            throw new ReceiptSourceException("Для этого Telegram ID отсутствует токен ФНС.");
+            throw new ReceiptSourceException(SourceFailure.MissingToken);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, path);
-        request.Content = JsonContent.Create(payload, options: Json);
+        request.Content = JsonContent.Create(payload);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         try
         {
             using var response = await http.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode)
-                throw new ReceiptSourceException($"ФНС вернула HTTP {(int)response.StatusCode}.");
+                throw new ReceiptSourceException(GetFailure(response.StatusCode));
 
-            var body = await response.Content.ReadFromJsonAsync<T>(Json, ct);
-            return body ?? throw new ReceiptSourceException("Некорректный ответ ФНС.");
+            var body = await response.Content.ReadFromJsonAsync<T>(ct);
+            return body ?? throw new ReceiptSourceException(SourceFailure.InvalidResponse);
         }
         catch (JsonException)
         {
-            throw new ReceiptSourceException("Некорректный ответ ФНС.");
+            throw new ReceiptSourceException(SourceFailure.InvalidResponse);
         }
         catch (HttpRequestException)
         {
-            throw new ReceiptSourceException("Не удалось подключиться к ФНС.");
+            throw new ReceiptSourceException(SourceFailure.Unavailable);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new ReceiptSourceException("ФНС не ответила вовремя.");
+            throw new ReceiptSourceException(SourceFailure.Timeout);
         }
     }
 
+    private static SourceFailure GetFailure(HttpStatusCode status) => status switch
+    {
+        HttpStatusCode.Unauthorized => SourceFailure.Unauthorized,
+        HttpStatusCode.Forbidden => SourceFailure.Forbidden,
+        HttpStatusCode.TooManyRequests => SourceFailure.RateLimited,
+        HttpStatusCode.RequestTimeout => SourceFailure.Timeout,
+        _ => SourceFailure.Unavailable
+    };
+
     public void Dispose() => http.Dispose();
-
-    private sealed class ReceiptListDto
-    {
-        public ReceiptDto?[]? Receipts { get; init; }
-    }
-
-    private sealed class ReceiptDto
-    {
-        public required string Key { get; init; }
-        public string? CreatedDate { get; init; }
-        public string? FiscalDriveNumber { get; init; }
-        public long FiscalDocumentNumber { get; init; }
-        public string? KktOwner { get; init; }
-        public decimal TotalSum { get; init; }
-    }
-
-    private sealed class FiscalDataDto
-    {
-        public required string DateTime { get; init; }
-        public string? FiscalDriveNumber { get; init; }
-        public long? FiscalDocumentNumber { get; init; }
-        public string? User { get; init; }
-        public string? RetailPlace { get; init; }
-        public required decimal TotalSum { get; init; }
-        public decimal EcashTotalSum { get; init; }
-        public decimal CashTotalSum { get; init; }
-        public decimal PrepaidSum { get; init; }
-        public int? OperationType { get; init; }
-        public required ItemDto[] Items { get; init; }
-    }
-    
-    private sealed class ItemDto
-    {
-        public required string Name { get; init; }
-        public required decimal Quantity { get; init; }
-        public required decimal Price { get; init; }
-        public required decimal Sum { get; init; }
-        public int? PaymentType { get; init; }
-    }
-
 }

@@ -1,4 +1,4 @@
-namespace Domain;
+namespace Core.Models;
 
 public readonly record struct FiscalId
 {

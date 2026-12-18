@@ -1,4 +1,4 @@
-using Application;
+using Core;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Telegram.Bot;
@@ -21,8 +21,8 @@ internal sealed class UpdateReceiver(
         botUsername = me.Username;
         logger.LogInformation("Bot @{Username} started", botUsername);
 
-        await bot.ReceiveAsync(HandleUpdateAsync, HandlePollingErrorAsync,
-            new ReceiverOptions { AllowedUpdates = [UpdateType.Message] }, ct);
+        var options = new ReceiverOptions { AllowedUpdates = [UpdateType.Message] };
+        await bot.ReceiveAsync(HandleUpdateAsync, HandlePollingErrorAsync, options, ct);
     }
 
     private async Task HandleUpdateAsync(ITelegramBotClient client, Update update, CancellationToken ct)
@@ -31,38 +31,47 @@ internal sealed class UpdateReceiver(
         if (message?.Chat.Type != ChatType.Private || message.From is null || message.Text is null)
             return;
 
-        var chatId = message.Chat.Id;
-        var userId = message.From.Id;
-        var (command, arguments) = ReceiptCommands.ParseCommand(message.Text, botUsername);
-
-        switch (command)
+        string? reply;
+        try
         {
-            case "/start":
-                await commands.StartAsync(client, chatId, userId, ct);
-                break;
-
-            case "/receipts":
-                var count = GetRecentReceipts.MaxCount;
-                if (arguments is not null &&
-                    (!int.TryParse(arguments, out count) || count is < 1 or > GetRecentReceipts.MaxCount))
-                {
-                    await client.SendMessage(chatId, "Укажите число от 1 до 10, например /receipts 3.", cancellationToken: ct);
-                    return;
-                }
-
-                await commands.ShowReceiptsAsync(client, chatId, userId, count, ct);
-                break;
-
-            case "/receipt":
-                if (string.IsNullOrWhiteSpace(arguments))
-                {
-                    await client.SendMessage(chatId, "Укажите ключ чека, например /receipt <key>.", cancellationToken: ct);
-                    return;
-                }
-
-                await commands.ShowReceiptDetailsAsync(client, chatId, userId, arguments.Trim(), ct);
-                break;
+            reply = await commands.HandleAsync(message.From.Id, message.Text, botUsername, ct);
         }
+        catch (ReceiptSourceException ex)
+        {
+            logger.LogWarning("Не удалось получить чеки. Причина: {Reason}", ex.Reason);
+            reply = ErrorMessage(ex.Reason);
+        }
+
+        if (reply is not null)
+            await SendReplyAsync(client, message.Chat.Id, reply, ct);
+    }
+
+    private static string ErrorMessage(SourceFailure reason) => reason switch
+    {
+        SourceFailure.MissingToken => "Для вашего Telegram ID не настроен доступ к ФНС.",
+        SourceFailure.Unauthorized => "ФНС отклонила токен. Обновите авторизацию.",
+        SourceFailure.Forbidden => "ФНС запретила доступ к чекам.",
+        SourceFailure.RateLimited => "Слишком много запросов. Попробуйте позже.",
+        SourceFailure.Timeout => "ФНС не ответила вовремя. Попробуйте позже.",
+        SourceFailure.InvalidResponse => "Не удалось прочитать ответ ФНС.",
+        _ => "ФНС временно недоступна. Попробуйте позже."
+    };
+
+    private static async Task SendReplyAsync(ITelegramBotClient client, long chatId, string text, CancellationToken ct)
+    {
+        const int maxLength = 4000;
+        while (text.Length > maxLength)
+        {
+            var split = text.LastIndexOf('\n', maxLength);
+            if (split <= 0)
+                split = char.IsHighSurrogate(text[maxLength - 1]) ? maxLength - 1 : maxLength;
+
+            await client.SendMessage(chatId, text[..split], cancellationToken: ct);
+            text = text[split..].TrimStart('\n');
+        }
+
+        if (text.Length > 0)
+            await client.SendMessage(chatId, text, cancellationToken: ct);
     }
 
     private Task HandlePollingErrorAsync(ITelegramBotClient client, Exception error, CancellationToken ct)
