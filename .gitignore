@@ -485,3 +485,6 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+*/*/launchSettings.json
+**/appsettings.Development.json

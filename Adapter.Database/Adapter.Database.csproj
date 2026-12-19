@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net11.0</TargetFramework>
+        <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <ProjectReference Include="..\Application\Application.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.1" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <Compile Include="ActiveAccountIdSource.cs" />
+      <Compile Include="AuthRepositories.cs" />
+      <Compile Include="BasketRepository.cs" />
+      <Compile Include="DatabaseInitializer.cs" />
+      <Compile Include="DependencyInjection.cs" />
+      <Compile Include="DetailsStore.cs" />
+      <Compile Include="Models\AccountRow.cs" />
+      <Compile Include="Models\OutboxRow.cs" />
+      <Compile Include="Models\SessionRow.cs" />
+      <Compile Include="Models\SyncStateRow.cs" />
+      <Compile Include="OutboxStore.cs" />
+      <Compile Include="ReceiptDbContext.cs" />
+      <Compile Include="ReceiptRepository.cs" />
+      <Compile Include="StatsReceiptReader.cs" />
+      <Compile Include="SyncStateStore.cs" />
+    </ItemGroup>
+</Project>
