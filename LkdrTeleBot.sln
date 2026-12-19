@@ -1,4 +1,4 @@
-
+﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Startup", "Startup\Startup.csproj", "{28B543C9-7842-4CC8-A1E0-52D3412C5F05}"
 EndProject
@@ -11,6 +11,8 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Adapter.Database", "Adapter.Database\Adapter.Database.csproj", "{F1C82C7F-74A1-418D-B6D8-AA87694E58FA}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Adapter.Fake", "Adapter.Fake\Adapter.Fake.csproj", "{1DC31E60-76C6-419F-AFBD-D92B4A4714A5}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tests", "Tests\Tests.csproj", "{9CA7F1BE-B2B8-40D7-9204-114CFCB01938}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -94,6 +96,18 @@ Global
 		{1DC31E60-76C6-419F-AFBD-D92B4A4714A5}.Release|x64.Build.0 = Release|Any CPU
 		{1DC31E60-76C6-419F-AFBD-D92B4A4714A5}.Release|x86.ActiveCfg = Release|Any CPU
 		{1DC31E60-76C6-419F-AFBD-D92B4A4714A5}.Release|x86.Build.0 = Release|Any CPU
+		{9CA7F1BE-B2B8-40D7-9204-114CFCB01938}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9CA7F1BE-B2B8-40D7-9204-114CFCB01938}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9CA7F1BE-B2B8-40D7-9204-114CFCB01938}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{9CA7F1BE-B2B8-40D7-9204-114CFCB01938}.Debug|x64.Build.0 = Debug|Any CPU
+		{9CA7F1BE-B2B8-40D7-9204-114CFCB01938}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{9CA7F1BE-B2B8-40D7-9204-114CFCB01938}.Debug|x86.Build.0 = Debug|Any CPU
+		{9CA7F1BE-B2B8-40D7-9204-114CFCB01938}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9CA7F1BE-B2B8-40D7-9204-114CFCB01938}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9CA7F1BE-B2B8-40D7-9204-114CFCB01938}.Release|x64.ActiveCfg = Release|Any CPU
+		{9CA7F1BE-B2B8-40D7-9204-114CFCB01938}.Release|x64.Build.0 = Release|Any CPU
+		{9CA7F1BE-B2B8-40D7-9204-114CFCB01938}.Release|x86.ActiveCfg = Release|Any CPU
+		{9CA7F1BE-B2B8-40D7-9204-114CFCB01938}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
