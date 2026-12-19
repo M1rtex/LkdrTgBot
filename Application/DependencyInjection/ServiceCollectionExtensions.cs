@@ -38,14 +38,14 @@ public static class ServiceCollectionExtensions
         return services;
     }
 
-    public static IServiceCollection AddApplication(this IServiceCollection services)
+    public static IServiceCollection AddApplication(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<TimeProvider>(TimeProvider.System);
         services.AddScoped<SessionRefreshService>();
         services.AddScoped<StatsService>();
         services.AddScoped<SyncReceipts>();
         services.AddScoped<BasketService>();
-        services.AddReceiptBackgroundWorkers();
+        services.AddReceiptBackgroundWorkers(configuration);
         return services;
     }
 }

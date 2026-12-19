@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using Adapter.Telegram;
 using Application.Models;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -9,7 +8,7 @@ using Telegram.Bot.Polling;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 
-namespace Adapters.Telegram;
+namespace Adapter.Telegram;
 
 internal sealed class UpdateReceiver(
     ITelegramBotClient bot,

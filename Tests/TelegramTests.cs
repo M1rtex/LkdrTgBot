@@ -3,7 +3,6 @@ using Adapter.Fake;
 using Adapter.Telegram;
 using Application.Interfaces;
 using Application.Services;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Telegram.Bot;
@@ -22,7 +21,6 @@ public class TelegramTests
         using var api = new FakeTelegramApi();
         using var http = new HttpClient(api, disposeHandler: false);
         const string token = "123456:demo_token";
-        var config = new ConfigurationManager { ["Telegram:BotToken"] = token };
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -34,7 +32,7 @@ public class TelegramTests
         services.AddScoped<SyncReceipts>();
         services.AddScoped<BasketService>();
         services.AddFakeLkdrAdapter();
-        services.AddTelegramAdapter(config);
+        services.AddTelegramAdapter();
         services.AddSingleton<ITelegramBotClient>(new TelegramBotClient(token, http));
 
         await using var provider = services.BuildServiceProvider();

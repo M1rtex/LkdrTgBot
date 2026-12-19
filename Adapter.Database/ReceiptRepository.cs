@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Adapter.Database.Extensions;
+using Application.Extensions;
 using Application.Interfaces;
 using Application.Models;
 using Microsoft.EntityFrameworkCore;

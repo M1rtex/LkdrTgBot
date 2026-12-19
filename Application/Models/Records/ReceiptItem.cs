@@ -1,4 +1,4 @@
-﻿using Adapter.Database.Extensions;
+﻿using Application.Extensions;
 
 namespace Application.Models;
 

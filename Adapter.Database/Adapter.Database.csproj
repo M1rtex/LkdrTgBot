@@ -27,7 +27,9 @@
       <Compile Include="OutboxStore.cs" />
       <Compile Include="ReceiptDbContext.cs" />
       <Compile Include="ReceiptRepository.cs" />
+      <Compile Include="SessionStore.cs" />
       <Compile Include="StatsReceiptReader.cs" />
+      <Compile Include="SyncStateRepository.cs" />
       <Compile Include="SyncStateStore.cs" />
     </ItemGroup>
 </Project>

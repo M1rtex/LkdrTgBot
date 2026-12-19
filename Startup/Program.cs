@@ -14,7 +14,7 @@ var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
 
 builder.Services
     .AddAppOptions(builder.Configuration)
-    .AddApplication()
+    .AddApplication(builder.Configuration)
     .AddDatabaseAdapter(builder.Configuration);
 
 if (string.Equals(builder.Configuration["Lkdr:Mode"], "Real", StringComparison.OrdinalIgnoreCase))
@@ -22,7 +22,7 @@ if (string.Equals(builder.Configuration["Lkdr:Mode"], "Real", StringComparison.O
 else
     builder.Services.AddFakeLkdrAdapter();
 
-builder.Services.AddTelegramAdapter(builder.Configuration);
+builder.Services.AddTelegramAdapter();
 builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(10));
 
 using var host = builder.Build();

@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Adapter.Database.Extensions;
+﻿namespace Application.Extensions;
 
 public static class ProductNameExtensions
 {

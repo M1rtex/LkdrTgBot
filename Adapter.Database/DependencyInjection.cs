@@ -5,6 +5,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Application.Options;
 using Application.Services;
 
@@ -13,8 +14,8 @@ public static class DependencyInjection
 {
     public static IServiceCollection AddDatabaseAdapter(this IServiceCollection s, IConfiguration c)
     {
-        var connectionString = c.GetSection(DatabaseOptions.SectionName).Get<DatabaseOptions>()?.ConnectionString ?? "Data Source=lkdr.db";
-        s.AddDbContextFactory<ReceiptDbContext>(o => o.UseSqlite(connectionString));
+        s.AddDbContextFactory<ReceiptDbContext>((sp, o) =>
+            o.UseSqlite(sp.GetRequiredService<IOptions<DatabaseOptions>>().Value.ConnectionString));
         s.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<ReceiptDbContext>>().CreateDbContext());
         s.AddSingleton<DatabaseInitializer>();
 
